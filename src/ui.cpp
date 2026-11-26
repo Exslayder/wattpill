@@ -223,6 +223,16 @@ struct SegmentAnim {
     bool initialized = false;
 };
 
+// Press animation for the action buttons, matching the Morph Island timer press:
+// the whole control springs down to 0.96 on pointer down and back to 1 on release.
+struct PressAnim {
+    int id = 0;
+    float scale = 1;
+    float vel = 0;
+    float target = 1;
+    bool held = false;
+};
+
 struct State {
     HINSTANCE inst = nullptr;
     Settings* settings = nullptr;
@@ -245,6 +255,8 @@ struct State {
     bool toggleFast = false;
     SegmentAnim segments[8];
     bool segmentFast = false;
+    PressAnim presses[4];
+    bool pressFast = false;
 
     float scale = 1.0f;
     Theme theme;
@@ -1204,6 +1216,84 @@ bool StepSegments(float dt) {
     return active;
 }
 
+PressAnim& PressFor(int id) {
+    for (auto& p : g.presses)
+        if (p.id == id) return p;
+    for (auto& p : g.presses) {
+        if (p.id == 0) {
+            p.id = id;
+            return p;
+        }
+    }
+    return g.presses[0];
+}
+
+bool PressAnimates(int id) {
+    return id == kSetReset || id == kSetRefresh || id == kSetExit;
+}
+
+void StartPressTimer() {
+    if (g.panel) {
+        SetTimer(g.panel, kPanelTimerAnim, 16, nullptr);
+        g.pressFast = true;
+    }
+}
+
+void PressStart(int id) {
+    if (!PressAnimates(id)) return;
+    PressAnim& p = PressFor(id);
+    p.held = true;
+    p.target = 0.96f;
+    StartPressTimer();
+}
+
+void PressEnd(int id) {
+    PressAnim& p = PressFor(id);
+    if (!p.held) return;
+    p.held = false;
+    p.target = 1.0f;
+    StartPressTimer();
+}
+
+void PressEndAll() {
+    for (auto& p : g.presses)
+        if (p.held) PressEnd(p.id);
+}
+
+bool StepPresses(float dt) {
+    dt = std::clamp(dt, 0.0f, 1.0f / 30.0f);
+    bool active = false;
+    for (auto& p : g.presses) {
+        if (std::fabs(p.scale - p.target) <= 0.0005f && std::fabs(p.vel) <= 0.01f) {
+            p.scale = p.target;
+            p.vel = 0;
+            continue;
+        }
+        const float h = dt / 4.0f;
+        for (int i = 0; i < 4; i++) {
+            const float a = -520.0f * (p.scale - p.target) - 18.0f * p.vel;
+            p.vel += a * h;
+            p.scale += p.vel * h;
+        }
+        active = true;
+    }
+
+    if (!active && g.pressFast) {
+        g.pressFast = false;
+        if (g.panel) SetTimer(g.panel, kPanelTimerAnim, 33, nullptr);
+    }
+    return active;
+}
+
+void ScaleAround(Graphics& g2, const RectF& rect, float scale) {
+    if (std::fabs(scale - 1.0f) < 0.0001f) return;
+    const float cx = rect.X + rect.Width * 0.5f;
+    const float cy = rect.Y + rect.Height * 0.5f;
+    g2.TranslateTransform(cx, cy);
+    g2.ScaleTransform(scale, scale);
+    g2.TranslateTransform(-cx, -cy);
+}
+
 void DrawToggle(Graphics& g2, RectF track, int id, bool on, bool hovered) {
     ToggleAnim& anim = ToggleFor(id);
     const float target = on ? 1.0f : 0.0f;
@@ -1426,8 +1516,8 @@ void RenderSettings() {
         else if (id == kSetMonitor) reserve = 240 * g.scale;
         else if (id == kSetLanguage) reserve = 172 * g.scale;
         const float labelW = std::max(40 * g.scale, right - labelX - reserve - 6 * g.scale);
-        Text(g2, label, g.fonts.status.get(),
-             RectF(labelX, row.Y, labelW, row.Height),
+        const RectF labelRect(labelX, row.Y, labelW, row.Height);
+        Text(g2, label, g.fonts.status.get(), labelRect,
              isReset ? g.theme.accent : g.theme.text, StringAlignmentNear, true);
 
         if (id == kSetAutostart || id == kSetMove || id == kSetBackground || id == kSetFullscreen) {
@@ -1465,10 +1555,14 @@ void RenderSettings() {
         } else if (isReset) {
             const size_t hitIndex = g.settingHits.size();
             g.settingHits.push_back({ id, -1, row });
-            if (g.hoveredSetting == (int)hitIndex)
+            if (g.hoveredSetting == (int)hitIndex) {
+                const GraphicsState pressState = g2.Save();
+                ScaleAround(g2, row, PressFor(id).scale);
                 FillRound(g2, RectF(row.X + 4 * g.scale, row.Y + 3 * g.scale,
                                     row.Width - 8 * g.scale, row.Height - 6 * g.scale),
                           10 * g.scale, WithAlpha(g.theme.text, 12));
+                g2.Restore(pressState);
+            }
         }
 
         y += rowH;
@@ -1488,12 +1582,16 @@ void RenderSettings() {
         const size_t hitIndex = g.settingHits.size();
         g.settingHits.push_back({ b == 0 ? kSetRefresh : kSetExit, -1, rect });
         const bool hovered = g.hoveredSetting == (int)hitIndex;
+        const GraphicsState buttonState = g2.Save();
+        ScaleAround(g2, rect, PressFor(b == 0 ? kSetRefresh : kSetExit).scale);
         FillRound(g2, rect, 10 * g.scale, g.theme.card);
         if (hovered)
             FillRound(g2, RectF(rect.X + 1, rect.Y + 1, rect.Width - 2, rect.Height - 2),
                       9 * g.scale, WithAlpha(color, 22));
         StrokeRound(g2, RectF(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1.0f, rect.Height - 1.0f),
                     10 * g.scale, WithAlpha(color, hovered ? 110 : 55), 1.0f);
+        g2.Restore(buttonState);
+
         Text(g2, b == 0 ? Tr(L"Обновить", L"Refresh") : Tr(L"Выход", L"Exit"),
              g.fonts.status.get(), rect, color, StringAlignmentCenter);
     }
@@ -1597,6 +1695,12 @@ void ShowPanelInternal(PanelMode mode) {
     g.hoveredCard = -1;
     g.hoveredEye = -1;
     g.hoveredSetting = -1;
+    for (auto& press : g.presses) {
+        press.scale = 1;
+        press.vel = 0;
+        press.target = 1;
+        press.held = false;
+    }
     RenderPanel();
     ShowWindow(g.panel, SW_SHOWNOACTIVATE);
     SetWindowPos(g.panel, HWND_TOPMOST, g.panelPos.x, g.panelPos.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1814,6 +1918,7 @@ void Animate() {
 
     if (StepToggles(dt)) active = true;
     if (StepSegments(dt)) active = true;
+    if (StepPresses(dt)) active = true;
 
     if (active) {
         RenderPanel();
@@ -1993,11 +2098,33 @@ LRESULT CALLBACK PanelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
+        case WM_LBUTTONDOWN:
+            if (g.panelMode == PanelMode::Settings) {
+                const POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                for (const auto& hit : g.settingHits) {
+                    if (hit.rect.Contains((float)p.x, (float)p.y)) {
+                        PressStart(hit.id);
+                        break;
+                    }
+                }
+            }
+            return 0;
         case WM_MOUSEMOVE: {
             KillTimer(h, kPanelTimerHide);
             TrackLeave(h);
             POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             if (g.panelMode == PanelMode::Settings) {
+                for (auto& press : g.presses) {
+                    if (!press.held) continue;
+                    bool inside = false;
+                    for (const auto& hit : g.settingHits) {
+                        if (hit.id == press.id && hit.rect.Contains((float)p.x, (float)p.y)) {
+                            inside = true;
+                            break;
+                        }
+                    }
+                    if (!inside) PressEnd(press.id);
+                }
                 int hit = -1;
                 for (size_t i = 0; i < g.settingHits.size(); i++) {
                     if (g.settingHits[i].rect.Contains((float)p.x, (float)p.y)) {
@@ -2033,6 +2160,7 @@ LRESULT CALLBACK PanelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSELEAVE:
+            PressEndAll();
             g.hoveredCard = -1;
             g.hoveredEye = -1;
             g.hoveredSetting = -1;
@@ -2062,6 +2190,7 @@ LRESULT CALLBACK PanelProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
             } else if (g.panelMode == PanelMode::Settings) {
+                PressEndAll();
                 const POINT p{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
                 for (const auto& hit : g.settingHits) {
                     if (hit.rect.Contains((float)p.x, (float)p.y)) {
