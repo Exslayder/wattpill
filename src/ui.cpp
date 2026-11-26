@@ -210,6 +210,19 @@ struct ToggleAnim {
     bool initialized = false;
 };
 
+// Segmented control highlight: two edges chase the selected segment. The edge that
+// leads the move is stiff, the trailing edge is soft, so the pill stretches.
+struct SegmentAnim {
+    int id = 0;
+    float l = 0, lv = 0;    // left edge, in segment units
+    float r = 1, rv = 0;    // right edge, in segment units
+    float tl = 0, tr = 1;
+    float kl = 560, cl = 34;
+    float kr = 560, cr = 34;
+    float units = 1;
+    bool initialized = false;
+};
+
 struct State {
     HINSTANCE inst = nullptr;
     Settings* settings = nullptr;
@@ -230,6 +243,8 @@ struct State {
     int hoveredSetting = -1;
     ToggleAnim toggles[8];
     bool toggleFast = false;
+    SegmentAnim segments[8];
+    bool segmentFast = false;
 
     float scale = 1.0f;
     Theme theme;
@@ -1134,6 +1149,61 @@ bool StepToggles(float dt) {
     return active;
 }
 
+SegmentAnim& SegmentFor(int id) {
+    for (auto& a : g.segments)
+        if (a.id == id) return a;
+    for (auto& a : g.segments) {
+        if (a.id == 0) {
+            a.id = id;
+            return a;
+        }
+    }
+    return g.segments[0];
+}
+
+bool StepSegments(float dt) {
+    dt = std::clamp(dt, 0.0f, 1.0f / 30.0f);
+    bool active = false;
+    for (auto& a : g.segments) {
+        if (!a.initialized) continue;
+
+        const bool moveL = std::fabs(a.l - a.tl) > 0.001f || std::fabs(a.lv) > 0.01f;
+        const bool moveR = std::fabs(a.r - a.tr) > 0.001f || std::fabs(a.rv) > 0.01f;
+        if (!moveL && !moveR) continue;
+
+        const float h = dt / 4.0f;
+        for (int i = 0; i < 4; i++) {
+            if (moveL) {
+                const float acc = -a.kl * (a.l - a.tl) - a.cl * a.lv;
+                a.lv += acc * h;
+                a.l += a.lv * h;
+                a.l = std::clamp(a.l, 0.0f, a.units);
+            }
+            if (moveR) {
+                const float acc = -a.kr * (a.r - a.tr) - a.cr * a.rv;
+                a.rv += acc * h;
+                a.r += a.rv * h;
+                a.r = std::clamp(a.r, 0.0f, a.units);
+            }
+        }
+        if (std::fabs(a.l - a.tl) < 0.002f && std::fabs(a.lv) < 0.4f) {
+            a.l = a.tl;
+            a.lv = 0;
+        }
+        if (std::fabs(a.r - a.tr) < 0.002f && std::fabs(a.rv) < 0.4f) {
+            a.r = a.tr;
+            a.rv = 0;
+        }
+        active = true;
+    }
+
+    if (!active && g.segmentFast) {
+        g.segmentFast = false;
+        if (g.panel) SetTimer(g.panel, kPanelTimerAnim, 33, nullptr);
+    }
+    return active;
+}
+
 void DrawToggle(Graphics& g2, RectF track, int id, bool on, bool hovered) {
     ToggleAnim& anim = ToggleFor(id);
     const float target = on ? 1.0f : 0.0f;
@@ -1177,19 +1247,70 @@ void DrawToggle(Graphics& g2, RectF track, int id, bool on, bool hovered) {
 
 void DrawSegments(Graphics& g2, RectF box, const std::vector<std::wstring>& labels, int selected, int id) {
     FillRound(g2, box, 8 * g.scale, WithAlpha(g.theme.text, 16));
+    const float s = g.scale;
     const float segW = box.Width / std::max<size_t>(1, labels.size());
+    const size_t baseHit = g.settingHits.size();
+
+    SegmentAnim& anim = SegmentFor(id);
+    const float targetL = (float)selected;
+    const float targetR = targetL + 1.0f;
+    const bool animate = ToggleAnimationsEnabled();
+    anim.units = (float)labels.size();
+
+    if (!anim.initialized) {
+        anim.initialized = true;
+        anim.l = anim.tl = targetL;
+        anim.r = anim.tr = targetR;
+        anim.lv = anim.rv = 0;
+    } else if (anim.tl != targetL || anim.tr != targetR) {
+        const bool rightward = targetL > anim.tl;
+        anim.tl = targetL;
+        anim.tr = targetR;
+        // The leading edge arrives first; the trailing edge lags and stretches the pill.
+        anim.kl = rightward ? 220.0f : 560.0f;
+        anim.cl = rightward ? 21.0f : 34.0f;
+        anim.kr = rightward ? 560.0f : 220.0f;
+        anim.cr = rightward ? 34.0f : 21.0f;
+        if (!animate) {
+            anim.l = targetL;
+            anim.r = targetR;
+            anim.lv = anim.rv = 0;
+        } else if (g.panel) {
+            SetTimer(g.panel, kPanelTimerAnim, 16, nullptr);
+            g.segmentFast = true;
+        }
+    } else if (!animate) {
+        anim.l = targetL;
+        anim.r = targetR;
+        anim.lv = anim.rv = 0;
+    }
+
     for (size_t i = 0; i < labels.size(); i++) {
-        RectF inner(box.X + segW * (float)i + 2 * g.scale, box.Y + 2 * g.scale,
-                    segW - 4 * g.scale, box.Height - 4 * g.scale);
-        const size_t hitIndex = g.settingHits.size();
+        if ((int)i != selected && g.hoveredSetting == (int)(baseHit + i))
+            FillRound(g2, RectF(box.X + segW * (float)i + 2 * s, box.Y + 2 * s,
+                                segW - 4 * s, box.Height - 4 * s),
+                      6 * s, WithAlpha(g.theme.text, 12));
+    }
+
+    const float l = std::clamp(anim.l, 0.0f, anim.units);
+    const float r = std::clamp(anim.r, l, anim.units);
+    const float hlLeft = box.X + 2 * s + l * segW;
+    const float hlRight = box.X + 2 * s + r * segW - 4 * s;
+    if (hlRight - hlLeft > 1.0f)
+        FillRound(g2, RectF(hlLeft, box.Y + 2 * s, hlRight - hlLeft, box.Height - 4 * s),
+                  6 * s, g.theme.accent);
+
+    for (size_t i = 0; i < labels.size(); i++) {
+        const RectF inner(box.X + segW * (float)i + 2 * s, box.Y + 2 * s,
+                          segW - 4 * s, box.Height - 4 * s);
         g.settingHits.push_back({ id, (int)i, RectF(box.X + segW * (float)i, box.Y, segW, box.Height) });
-        const bool hovered = g.hoveredSetting == (int)hitIndex;
-        if ((int)i == selected)
-            FillRound(g2, inner, 6 * g.scale, g.theme.accent);
-        else if (hovered)
-            FillRound(g2, inner, 6 * g.scale, WithAlpha(g.theme.text, 12));
+        // Labels brighten as the moving pill reaches them, so the text never turns white
+        // while the highlight is still sitting on the neighbouring segment.
+        const float pillCenter = (hlLeft + hlRight) * 0.5f;
+        const float labelCenter = inner.X + inner.Width * 0.5f;
+        const float cover = std::clamp(1.0f - std::fabs(labelCenter - pillCenter) / segW, 0.0f, 1.0f);
         Text(g2, labels[i], g.fonts.small.get(), inner,
-             (int)i == selected ? Color(255, 255, 255, 255) : g.theme.sub, StringAlignmentCenter);
+             MixColor(g.theme.sub, Color(255, 255, 255, 255), cover), StringAlignmentCenter);
     }
 }
 
@@ -1692,6 +1813,7 @@ void Animate() {
     }
 
     if (StepToggles(dt)) active = true;
+    if (StepSegments(dt)) active = true;
 
     if (active) {
         RenderPanel();
