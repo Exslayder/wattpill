@@ -198,6 +198,18 @@ struct SettingHit {
     RectF rect;
 };
 
+// Spring-driven switch state: the knob stretches while it travels and the track
+// fills with the accent color. Kept per setting so each toggle animates alone.
+struct ToggleAnim {
+    int id = 0;
+    float pos = 0;          // 0 = off, 1 = on
+    float vel = 0;
+    float target = 0;
+    float stretch = 0;      // 0..1 extra knob length
+    float stretchVel = 0;
+    bool initialized = false;
+};
+
 struct State {
     HINSTANCE inst = nullptr;
     Settings* settings = nullptr;
@@ -216,6 +228,8 @@ struct State {
     PanelMode panelMode = PanelMode::Devices;
     std::vector<SettingHit> settingHits;
     int hoveredSetting = -1;
+    ToggleAnim toggles[8];
+    bool toggleFast = false;
 
     float scale = 1.0f;
     Theme theme;
@@ -1057,14 +1071,108 @@ void RenderPanel() {
 
 // ------------------------------------------------------------------ drawing: settings panel
 
-void DrawToggle(Graphics& g2, RectF track, bool on, bool hovered) {
+ToggleAnim& ToggleFor(int id) {
+    for (auto& t : g.toggles)
+        if (t.id == id) return t;
+    for (auto& t : g.toggles) {
+        if (t.id == 0) {
+            t.id = id;
+            return t;
+        }
+    }
+    return g.toggles[0];
+}
+
+bool ToggleAnimationsEnabled() {
+    BOOL enabled = TRUE;
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) return true;
+    return enabled != FALSE;
+}
+
+Color MixColor(Color a, Color b, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    auto mix = [t](BYTE x, BYTE y) { return (BYTE)std::lround(x + (y - x) * t); };
+    return Color(mix(a.GetA(), b.GetA()), mix(a.GetR(), b.GetR()),
+                 mix(a.GetG(), b.GetG()), mix(a.GetB(), b.GetB()));
+}
+
+bool StepToggles(float dt) {
+    dt = std::clamp(dt, 0.0f, 1.0f / 30.0f);
+    bool active = false;
+    for (auto& t : g.toggles) {
+        if (!t.initialized) continue;
+
+        if (std::fabs(t.pos - t.target) > 0.001f || std::fabs(t.vel) > 0.01f) {
+            const float h = dt / 4.0f;
+            for (int i = 0; i < 4; i++) {
+                const float a = -320.0f * (t.pos - t.target) - 18.0f * t.vel;
+                t.vel += a * h;
+                t.pos += t.vel * h;
+            }
+            if (std::fabs(t.pos - t.target) < 0.002f && std::fabs(t.vel) < 0.5f) {
+                t.pos = t.target;
+                t.vel = 0;
+            }
+            active = true;
+        }
+
+        if (std::fabs(t.stretch) > 0.001f || std::fabs(t.stretchVel) > 0.01f) {
+            const float h = dt / 4.0f;
+            for (int i = 0; i < 4; i++) {
+                const float a = -300.0f * t.stretch - 20.0f * t.stretchVel;
+                t.stretchVel += a * h;
+                t.stretch += t.stretchVel * h;
+            }
+            active = true;
+        }
+    }
+
+    if (!active && g.toggleFast) {
+        g.toggleFast = false;
+        if (g.panel) SetTimer(g.panel, kPanelTimerAnim, 33, nullptr);
+    }
+    return active;
+}
+
+void DrawToggle(Graphics& g2, RectF track, int id, bool on, bool hovered) {
+    ToggleAnim& anim = ToggleFor(id);
+    const float target = on ? 1.0f : 0.0f;
+    const bool animate = ToggleAnimationsEnabled();
+
+    if (!anim.initialized) {
+        anim.initialized = true;
+        anim.pos = anim.target = target;
+        anim.vel = anim.stretch = anim.stretchVel = 0;
+    } else if (anim.target != target) {
+        anim.target = target;
+        if (animate) {
+            anim.stretchVel = 60.0f;
+            if (g.panel) {
+                SetTimer(g.panel, kPanelTimerAnim, 16, nullptr);
+                g.toggleFast = true;
+            }
+        } else {
+            anim.pos = target;
+            anim.vel = anim.stretch = anim.stretchVel = 0;
+        }
+    } else if (!animate && (anim.pos != target || anim.vel != 0 || anim.stretch != 0)) {
+        anim.pos = target;
+        anim.vel = anim.stretch = anim.stretchVel = 0;
+    }
+
+    const float s = g.scale;
     const float radius = track.Height / 2;
-    const Color off = WithAlpha(g.theme.text, hovered ? 54 : 34);
-    FillRound(g2, track, radius, on ? g.theme.accent : off);
-    const float knob = track.Height - 6 * g.scale;
-    const float x = on ? track.GetRight() - 3 * g.scale - knob : track.X + 3 * g.scale;
-    SolidBrush brush(Color(255, 255, 255, 255));
-    g2.FillEllipse(&brush, x, track.Y + 3 * g.scale, knob, knob);
+    const float pos = std::clamp(anim.pos, 0.0f, 1.0f);
+    const Color offFill = WithAlpha(g.theme.text, hovered ? 54 : 34);
+    FillRound(g2, track, radius, MixColor(offFill, g.theme.accent, pos));
+
+    const float inset = 3 * s;
+    const float knobH = track.Height - inset * 2;
+    const float travel = track.Width - inset * 2 - knobH;
+    const float grow = std::clamp(anim.stretch, 0.0f, 1.0f) * knobH * 0.45f;
+    float left = track.X + inset + pos * travel - (anim.target > 0.5f ? grow * pos : 0.0f);
+    left = std::clamp(left, track.X + inset, track.GetRight() - inset - knobH - grow);
+    FillRound(g2, RectF(left, track.Y + inset, knobH + grow, knobH), knobH / 2, Color(255, 255, 255, 255));
 }
 
 void DrawSegments(Graphics& g2, RectF box, const std::vector<std::wstring>& labels, int selected, int id) {
@@ -1210,7 +1318,7 @@ void RenderSettings() {
                                                  : g.settings->hideFullscreen;
             const size_t hitIndex = g.settingHits.size();
             g.settingHits.push_back({ id, -1, row });
-            DrawToggle(g2, track, on, g.hoveredSetting == (int)hitIndex);
+            DrawToggle(g2, track, id, on, g.hoveredSetting == (int)hitIndex);
         } else if (id == kSetPlacement) {
             const std::vector<std::wstring> seg = { Tr(L"Над часами", L"Above clock"),
                                                     Tr(L"На панели", L"Taskbar") };
@@ -1582,6 +1690,8 @@ void Animate() {
         g.reveal = std::min(1.0f, g.reveal + dt * 8.0f);
         active = true;
     }
+
+    if (StepToggles(dt)) active = true;
 
     if (active) {
         RenderPanel();
