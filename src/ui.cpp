@@ -68,7 +68,7 @@ struct Fonts {
     std::unique_ptr<FontFamily> pillFamily;
     std::unique_ptr<FontFamily> displayFamily;
     std::unique_ptr<Font> name, small, status, percent;
-    std::unique_ptr<Font> wordmark;
+    std::unique_ptr<Font> wordmark, panel;
     std::unique_ptr<Font> pillPct, pillGlyph, pillBolt;
 
     void Build(float scale, bool hasUi, FontFamily* regular, FontFamily* medium, FontFamily* semibold) {
@@ -98,6 +98,8 @@ struct Fonts {
         displayFamily = std::make_unique<FontFamily>(L"Segoe UI Variable Display");
         if (displayFamily->GetLastStatus() != Ok) displayFamily = std::make_unique<FontFamily>(L"Segoe UI");
         wordmark = std::make_unique<Font>(displayFamily.get(), 20.0f * scale, FontStyleBold, UnitPixel);
+        // Settings text shares the wordmark's family, size and weight.
+        panel = std::make_unique<Font>(displayFamily.get(), 16.0f * scale, FontStyleBold, UnitPixel);
 
         pillFamily = std::make_unique<FontFamily>(L"Segoe UI Semibold");
         if (pillFamily->GetLastStatus() != Ok) pillFamily = std::make_unique<FontFamily>(L"Segoe UI");
@@ -251,6 +253,7 @@ struct State {
     PanelMode panelMode = PanelMode::Devices;
     std::vector<SettingHit> settingHits;
     int hoveredSetting = -1;
+    float waveTime = 0;
     ToggleAnim toggles[8];
     bool toggleFast = false;
     SegmentAnim segments[8];
@@ -459,8 +462,13 @@ std::wstring StatusLine(const Card& card) {
     const Reading& r = card.reading;
     const Forecast& f = card.forecast;
     if (!r.connected) return Tr(L"Не подключено", L"Not connected");
-    if (r.asleep && r.percent < 0) return Tr(L"Ждём первый замер", L"Waiting for the first reading");
-    if (r.asleep) return Tr(L"Нет ответа · последний замер", L"No answer · last reading");
+    if (r.asleep) {
+        if (r.percentAt > 0) {
+            const int64_t age = std::max<int64_t>(0, NowUnix() - r.percentAt);
+            return Tr(L"Нет ответа · замер ", L"No answer · reading ") + FormatAgo(age);
+        }
+        return Tr(L"Нет ответа", L"No answer");
+    }
 
     const std::wstring prefix = r.via.empty() ? L"" : (r.via + L" · ");
 
@@ -1399,7 +1407,7 @@ void DrawSegments(Graphics& g2, RectF box, const std::vector<std::wstring>& labe
         const float pillCenter = (hlLeft + hlRight) * 0.5f;
         const float labelCenter = inner.X + inner.Width * 0.5f;
         const float cover = std::clamp(1.0f - std::fabs(labelCenter - pillCenter) / segW, 0.0f, 1.0f);
-        Text(g2, labels[i], g.fonts.small.get(), inner,
+        Text(g2, labels[i], g.fonts.panel.get(), inner,
              MixColor(g.theme.sub, Color(255, 255, 255, 255), cover), StringAlignmentCenter);
     }
 }
@@ -1450,11 +1458,68 @@ void ApplySettingHit(const SettingHit& hit) {
     RenderPanel();
 }
 
+void DrawWordmarkWave(Graphics& g2, const RectF& box, float time) {
+    static const wchar_t kWord[] = L"WattPill";
+    const int count = (int)(sizeof(kWord) / sizeof(kWord[0])) - 1;
+    FontFamily* family = g.fonts.displayFamily.get();
+    if (!family || family->GetLastStatus() != Ok) return;
+
+    const float px = 20.0f * g.scale;
+    Font font(family, px, FontStyleRegular, UnitPixel);
+    if (font.GetLastStatus() != Ok) return;
+
+    const StringFormat* fmt = StringFormat::GenericTypographic();
+
+    RectF whole;
+    g2.MeasureString(kWord, count, &font, PointF(0, 0), fmt, &whole);
+    if (whole.Width < 1.0f || whole.Height < 1.0f) return;
+
+    float advances[16];
+    float total = 0;
+    for (int i = 0; i < count; i++) {
+        RectF cb;
+        g2.MeasureString(&kWord[i], 1, &font, PointF(0, 0), fmt, &cb);
+        advances[i] = std::max(1.0f, cb.Width);
+        total += advances[i];
+    }
+    if (total < 1.0f) return;
+
+    // A bell of weight sweeps across the word; light letters are also a bit dimmer,
+    // like the Weight Wave reference.
+    const float phase = 0.5f - 0.5f * std::cos(time * 6.283185307f / 4.6f);
+    const float focus = -0.06f + 1.12f * phase;
+    const float spread = 0.13f;
+    const float originY = box.Y + (box.Height - whole.Height) * 0.5f;
+    const Color base = g.theme.text;
+
+    float x = 0;
+    for (int i = 0; i < count; i++) {
+        const wchar_t ch = kWord[i];
+        const float center = (x + advances[i] * 0.5f) / total;
+        const float d = (center - focus) / spread;
+        const float bell = std::exp(-d * d);
+        const BYTE alpha = (BYTE)std::lround(255.0f * (0.42f + 0.58f * bell));
+
+        GraphicsPath path;
+        path.AddString(&ch, 1, family, FontStyleRegular, px, PointF(box.X + x, originY), fmt);
+        SolidBrush brush(Color(alpha, base.GetR(), base.GetG(), base.GetB()));
+        g2.FillPath(&brush, &path);
+
+        const float stroke = 1.2f * bell * g.scale;
+        if (stroke > 0.04f) {
+            Pen pen(Color(alpha, base.GetR(), base.GetG(), base.GetB()), stroke);
+            pen.SetLineJoin(LineJoinRound);
+            g2.DrawPath(&pen, &path);
+        }
+        x += advances[i];
+    }
+}
+
 void RenderSettings() {
     if (!g.panel) return;
     const int pad = (int)std::lround(16 * g.scale);
-    const int width = (int)std::lround(440 * g.scale);
-    const int headerH = (int)std::lround(48 * g.scale);
+    const int width = (int)std::lround(550 * g.scale);
+    const int headerH = (int)std::lround(52 * g.scale);
     const int cardX = pad;
     const int cardY = pad + headerH + (int)std::lround(4 * g.scale);
     const int cardW = width - pad * 2;
@@ -1467,10 +1532,10 @@ void RenderSettings() {
     rows.push_back(kSetLanguage);
     rows.push_back(kSetReset);
 
-    const int rowH = (int)std::lround(46 * g.scale);
+    const int rowH = (int)std::lround(48 * g.scale);
     const int cardH = (int)rows.size() * rowH + (int)(rows.size() - 1);
-    const int buttonH = (int)std::lround(38 * g.scale);
-    const int buttonGap = (int)std::lround(10 * g.scale);
+    const int buttonH = (int)std::lround(42 * g.scale);
+    const int buttonGap = (int)std::lround(12 * g.scale);
     const int buttonsY = cardY + cardH + (int)std::lround(12 * g.scale);
     const int height = buttonsY + buttonH + pad;
 
@@ -1479,11 +1544,9 @@ void RenderSettings() {
     FillRound(g2, RectF(0, 0, (float)width, (float)height), (float)radius, g.theme.bg);
     StrokeRound(g2, RectF(0.5f, 0.5f, width - 1.0f, height - 1.0f), (float)radius, g.theme.border, 1.0f);
 
-    Text(g2, L"WattPill", g.fonts.wordmark.get(),
-         RectF((float)pad, (float)pad - 2 * g.scale, 240 * g.scale, 32 * g.scale),
-         g.theme.text, StringAlignmentNear);
-    Text(g2, Tr(L"Настройки", L"Settings"), g.fonts.status.get(),
-         RectF((float)(width - pad) - 180 * g.scale, (float)pad + 2 * g.scale, 180 * g.scale, 26 * g.scale),
+    DrawWordmarkWave(g2, RectF((float)pad, (float)pad - 4 * g.scale, 260 * g.scale, 36 * g.scale), g.waveTime);
+    Text(g2, Tr(L"Настройки", L"Settings"), g.fonts.panel.get(),
+         RectF((float)(width - pad) - 220 * g.scale, (float)pad, 220 * g.scale, 36 * g.scale),
          g.theme.sub, StringAlignmentFar);
 
     FillRound(g2, RectF((float)cardX, (float)cardY, (float)cardW, (float)cardH), 16 * g.scale, g.theme.card);
@@ -1510,18 +1573,18 @@ void RenderSettings() {
         const bool isReset = id == kSetReset;
         float reserve = 0;
         if (id == kSetAutostart || id == kSetMove || id == kSetBackground || id == kSetFullscreen)
-            reserve = 64 * g.scale;
-        else if (id == kSetPlacement) reserve = 172 * g.scale;
-        else if (id == kSetStyle) reserve = 222 * g.scale;
-        else if (id == kSetMonitor) reserve = 240 * g.scale;
-        else if (id == kSetLanguage) reserve = 172 * g.scale;
+            reserve = 72 * g.scale;
+        else if (id == kSetPlacement) reserve = 262 * g.scale;
+        else if (id == kSetStyle) reserve = 342 * g.scale;
+        else if (id == kSetMonitor) reserve = 362 * g.scale;
+        else if (id == kSetLanguage) reserve = 192 * g.scale;
         const float labelW = std::max(40 * g.scale, right - labelX - reserve - 6 * g.scale);
         const RectF labelRect(labelX, row.Y, labelW, row.Height);
-        Text(g2, label, g.fonts.status.get(), labelRect,
+        Text(g2, label, g.fonts.panel.get(), labelRect,
              isReset ? g.theme.accent : g.theme.text, StringAlignmentNear, true);
 
         if (id == kSetAutostart || id == kSetMove || id == kSetBackground || id == kSetFullscreen) {
-            const float trackW = 40 * g.scale, trackH = 22 * g.scale;
+            const float trackW = 46 * g.scale, trackH = 26 * g.scale;
             const RectF track(right - trackW, row.Y + (row.Height - trackH) / 2, trackW, trackH);
             const bool on = id == kSetAutostart ? g.settings->autoStart
                           : id == kSetMove ? g.settings->pillUnlocked
@@ -1533,23 +1596,23 @@ void RenderSettings() {
         } else if (id == kSetPlacement) {
             const std::vector<std::wstring> seg = { Tr(L"Над часами", L"Above clock"),
                                                     Tr(L"На панели", L"Taskbar") };
-            const float segW = 160 * g.scale, segH = 28 * g.scale;
+            const float segW = 250 * g.scale, segH = 32 * g.scale;
             DrawSegments(g2, RectF(right - segW, row.Y + (row.Height - segH) / 2, segW, segH), seg,
                          g.settings->pillPlacement, id);
         } else if (id == kSetStyle) {
             const std::vector<std::wstring> seg = { Tr(L"Полный", L"Full"),
                                                     Tr(L"Компакт", L"Compact"),
                                                     Tr(L"Минимум", L"Minimal") };
-            const float segW = 210 * g.scale, segH = 28 * g.scale;
+            const float segW = 330 * g.scale, segH = 32 * g.scale;
             DrawSegments(g2, RectF(right - segW, row.Y + (row.Height - segH) / 2, segW, segH), seg,
                          g.settings->pillMode, id);
         } else if (id == kSetMonitor) {
-            const float segW = 230 * g.scale, segH = 28 * g.scale;
+            const float segW = 350 * g.scale, segH = 32 * g.scale;
             DrawSegments(g2, RectF(right - segW, row.Y + (row.Height - segH) / 2, segW, segH), labels,
                          std::clamp(g.settings->monitorIndex, 0, (int)labels.size() - 1), id);
         } else if (id == kSetLanguage) {
             const std::vector<std::wstring> seg = { Tr(L"Авто", L"Auto"), L"Рус", L"Eng" };
-            const float segW = 160 * g.scale, segH = 28 * g.scale;
+            const float segW = 180 * g.scale, segH = 32 * g.scale;
             DrawSegments(g2, RectF(right - segW, row.Y + (row.Height - segH) / 2, segW, segH), seg,
                          g.settings->language, id);
         } else if (isReset) {
@@ -1593,7 +1656,7 @@ void RenderSettings() {
         g2.Restore(buttonState);
 
         Text(g2, b == 0 ? Tr(L"Обновить", L"Refresh") : Tr(L"Выход", L"Exit"),
-             g.fonts.status.get(), rect, color, StringAlignmentCenter);
+             g.fonts.panel.get(), rect, color, StringAlignmentCenter);
     }
 
     PlaceAndPresentPanel(canvas, width, height);
@@ -1920,6 +1983,12 @@ void Animate() {
     if (StepSegments(dt)) active = true;
     if (StepPresses(dt)) active = true;
 
+    // The wordmark weight wave runs for as long as the settings panel is open.
+    if (g.visible && g.panelMode == PanelMode::Settings) {
+        g.waveTime += dt;
+        active = true;
+    }
+
     if (active) {
         RenderPanel();
     } else if (g.panel) {
@@ -2019,6 +2088,7 @@ LRESULT CALLBACK PillProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 const bool moved = g.dragMoved;
                 g.dragArmed = false;
                 g.dragMoved = false;
+                g.dragFree = false;
                 if (GetCapture() == h) ReleaseCapture();
                 if (moved) {
                     if (g.hooks.settingsChanged) g.hooks.settingsChanged();
@@ -2044,13 +2114,14 @@ LRESULT CALLBACK PillProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CAPTURECHANGED:
             g.dragArmed = false;
             g.dragMoved = false;
+            g.dragFree = false;
             return 0;
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT) {
                 const bool shift = GetKeyState(VK_SHIFT) < 0;
                 const bool ctrl = GetKeyState(VK_CONTROL) < 0;
                 const bool free = ctrl || (g.settings->pillUnlocked && !shift);
-                SetCursor(LoadCursorW(nullptr, free || g.dragFree ? IDC_SIZEALL
+                SetCursor(LoadCursorW(nullptr, free || (g.dragArmed && g.dragFree) ? IDC_SIZEALL
                                          : (shift || g.dragArmed) ? IDC_SIZEWE : IDC_ARROW));
                 return TRUE;
             }
