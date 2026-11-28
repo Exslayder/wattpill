@@ -441,7 +441,9 @@ void PollBluetooth(std::vector<Reading>& out) {
                                       nullptr, 0) &&
             type == DEVPROP_TYPE_BYTE && percent <= 100) {
             auto& agg = byContainer[key];
-            agg.percent = percent;
+            // One container can expose several batteries (buds, case). Keep the lowest so a
+            // depleted component is not hidden behind a full one.
+            agg.percent = agg.hasBattery ? std::min(agg.percent, (int)percent) : (int)percent;
             agg.hasBattery = true;
             // Some LE nodes expose a level but no connected flag at all.
             if (!haveConnectedFlag) agg.connected = true;
@@ -732,11 +734,9 @@ bool HyperxFlightBattery(Hid& dev, int& percent, bool& charging) {
     if (!HyperxQuery(dev, { 0x21, 0xFF, 0x05 }, reply, 60, 1600)) return false;
     if (reply.size() != 15 && reply.size() != 20) return false;
     const uint16_t mv = (uint16_t)((reply[3] << 8) | reply[4]);
-    charging = mv > 0x100B;
-    if (charging) {
-        percent = -1;
-        return true;
-    }
+    // The dongle has no reliable charge flag. Voltage alone cannot separate "on the cable"
+    // from a full cell resting just off it, so do not claim charging from voltage.
+    charging = false;
     percent = (int)std::lroundf(HyperxVoltagePercent(mv));
     percent = std::clamp(percent, 0, 100);
     return true;

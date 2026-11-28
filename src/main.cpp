@@ -74,6 +74,9 @@ struct Options {
 struct DeviceState {
     Reading last;
     int64_t lastSeen = 0;
+    int lastPercent = -1;        // last accepted level, for implausible-jump rejection
+    int64_t lastPercentAt = 0;
+    int riseHold = 0;            // consecutive rejected spikes; a persistent jump is accepted
 };
 
 struct App {
@@ -246,15 +249,45 @@ void BuildCards(const std::vector<Reading>& fresh, int64_t now) {
     std::map<std::wstring, bool> seen;
     for (const auto& reading : fresh) {
         auto& state = app.devices[reading.id];
-        state.last = reading;
+        Reading value = reading;
+        const bool freshLevel = value.percent >= 0 && value.percent <= 100;
+
+        if (freshLevel) {
+            // A gauge that jumps forward while nothing is charging is a calibration glitch,
+            // not charge. Hold the previous level briefly instead of recording the spike.
+            const bool quickRise = state.lastPercent >= 0 && !value.charging && !state.last.charging &&
+                                   value.percent > state.lastPercent + 8 &&
+                                   now - state.lastPercentAt < 10 * 60;
+            if (quickRise && state.riseHold < 2) {
+                value.percent = state.lastPercent;
+                value.percentAt = state.lastPercentAt;
+                state.riseHold++;
+            } else {
+                state.riseHold = 0;
+                state.lastPercent = value.percent;
+                state.lastPercentAt = now;
+                value.percentAt = now;
+            }
+        }
+
+        state.last = value;
         state.lastSeen = now;
         seen[reading.id] = true;
-        if (state.last.percent < 0) {
+
+        if (state.last.percent < 0 && state.last.asleep) {
             // A sleeping device has no fresh level: show the last one we recorded, dimmed.
             auto samples = app.history.Get(reading.id, now - 30LL * 24 * 3600);
-            if (!samples.empty()) state.last.percent = samples.back().percent;
+            if (!samples.empty()) {
+                state.last.percent = samples.back().percent;
+                state.last.percentAt = samples.back().t;
+            }
         }
-        app.history.Add(reading, now);
+        // Never keep a stale last-known number forever. After ten minutes the pill shows
+        // "?" instead of a level that may no longer mean anything.
+        if (state.last.asleep && state.last.percentAt > 0 && now - state.last.percentAt > 10 * 60)
+            state.last.percent = -1;
+
+        app.history.Add(value, now);
     }
 
     // Keep the last level for devices that stopped answering (asleep), like a receiver that drops

@@ -22,6 +22,7 @@ struct Reading {
     bool full = false;        // on power and fully charged
     bool asleep = false;      // last known value, device not answering
     bool connected = true;
+    int64_t percentAt = 0;    // when the shown level was actually measured (0 = never)
     std::wstring via;         // "2.4 GHz", "USB", "Bluetooth"
     std::wstring driver;      // which driver produced the reading
 };
