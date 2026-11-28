@@ -421,11 +421,13 @@ struct Canvas {
 std::wstring PercentText(const Card& card) {
     if (!card.reading.connected) return L"—";
     if (card.reading.percent < 0) return L"?";
+    if (card.reading.asleep) return Fmt(L"~%d%%", card.reading.percent);
     return Fmt(L"%d%%", card.reading.percent);
 }
 
 bool IsLow(const Card& card) {
-    return card.reading.connected && card.reading.percent >= 0 && card.reading.percent <= 20 && !card.reading.charging;
+    return card.reading.connected && !card.reading.asleep && card.reading.percent >= 0 &&
+           card.reading.percent <= 20 && !card.reading.charging;
 }
 
 bool HiddenFromPill(const std::wstring& id) {
@@ -943,6 +945,10 @@ void DrawBatteryLevel(Graphics& g2, RectF box, const Card& card, float shownPerc
         g.icons.Draw(g2, icoBatteryCharge, box, g.theme.green, (BYTE)(150 + 90 * pulse));
         return;
     }
+    if (card.reading.percent < 0) {
+        g.icons.Draw(g2, icoBattery0, box, g.theme.faint, 130);
+        return;
+    }
     const float level = std::clamp(shownPercent, 0.0f, 100.0f) / 10.0f;
     const int lo = std::clamp((int)std::floor(level), 0, 10);
     const int hi = std::min(10, lo + 1);
@@ -984,7 +990,8 @@ void DrawCard(Graphics& g2, const Card& card, RectF box) {
 
     Color statusColor = hidden ? g.theme.faint : g.theme.sub;
     if (!hidden) {
-        if (card.reading.charging) statusColor = g.theme.green;
+        if (card.reading.asleep) statusColor = g.theme.sub;
+        else if (card.reading.charging) statusColor = g.theme.green;
         else if (IsLow(card)) statusColor = g.theme.red;
         else if (card.forecast.state == ForecastState::Ready || card.forecast.state == ForecastState::LowConfidence)
             statusColor = g.theme.accent;
@@ -999,7 +1006,11 @@ void DrawCard(Graphics& g2, const Card& card, RectF box) {
     const RectF batt(right - battW, box.Y + 11 * g.scale, battW, battW);
     DrawBatteryLevel(g2, batt, card, shown, hidden);
     const Color pctColor = hidden ? g.theme.faint : PercentColor(card);
-    Text(g2, Fmt(L"%d%%", (int)std::lround(shown)), g.fonts.percent.get(),
+    const std::wstring pctText =
+        card.reading.percent < 0 ? L"?"
+        : card.reading.asleep ? Fmt(L"~%d%%", (int)std::lround(shown))
+                              : Fmt(L"%d%%", (int)std::lround(shown));
+    Text(g2, pctText, g.fonts.percent.get(),
          RectF(right - battW - 8 * g.scale - pctW, box.Y + 8 * g.scale, pctW, 28 * g.scale),
          WithAlpha(pctColor, textAlpha), StringAlignmentFar);
 

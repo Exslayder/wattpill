@@ -282,10 +282,6 @@ void BuildCards(const std::vector<Reading>& fresh, int64_t now) {
                 state.last.percentAt = samples.back().t;
             }
         }
-        // Never keep a stale last-known number forever. After ten minutes the pill shows
-        // "?" instead of a level that may no longer mean anything.
-        if (state.last.asleep && state.last.percentAt > 0 && now - state.last.percentAt > 10 * 60)
-            state.last.percent = -1;
 
         app.history.Add(value, now);
     }
