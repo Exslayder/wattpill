@@ -59,5 +59,5 @@ Windows 10 1903+ or Windows 11, x64. No runtime to install.
   the pill becomes clickable again as soon as the menu closes.
 - Settings: `%APPDATA%\WattPill\settings.ini`; history: `%LOCALAPPDATA%\WattPill\history.tsv`.
   Uninstalling keeps them; delete the folders to remove everything.
-- The Winget package `WattPill.WattPill` is being updated to 2.1.2; the GitHub installer above is
-  the primary download.
+- Winget package: `winget install WattPill.WattPill` (version 2.1.2 is published in
+  `microsoft/winget-pkgs`). The GitHub installer above remains the primary download.

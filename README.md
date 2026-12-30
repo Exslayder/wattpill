@@ -65,8 +65,16 @@ measurement, and it is labelled while the data is still thin.
 
 ## Install
 
-Download `WattPill-2.1.2-setup.exe` from the latest release and run it. The installer is per-user —
-no administrator rights, no UAC prompt. By default it installs into
+WattPill is published in the Windows Package Manager catalog:
+
+```powershell
+winget install WattPill.WattPill
+```
+
+To update later, run `winget upgrade WattPill.WattPill`.
+
+Alternatively, download `WattPill-2.1.2-setup.exe` from the latest release and run it. The installer
+is per-user — no administrator rights, no UAC prompt. By default it installs into
 `%LOCALAPPDATA%\Programs\WattPill` and adds a Start menu shortcut; the wizard also lets you pick
 another folder (for example `D:\Apps\WattPill`).
 

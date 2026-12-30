@@ -12,27 +12,28 @@ a one-off GitHub action. Nothing runs on the user's PC.
   `UI: RU | EN` badge.
 - `docs/social-preview.png` — upload it once in **Settings → Social preview**. GitHub will use it
   when the repository link is shared.
-- Winget manifest in `packaging/winget/WattPill/WattPill/2.0.0/`; `winget validate` passes.
+- Winget package published in `microsoft/winget-pkgs`: `WattPill.WattPill 2.1.2` (PR #489417,
+  merged 2026-12-30, publish pipeline succeeded). The manifests are mirrored in
+  `packaging/winget/WattPill/WattPill/2.1.2/`; `winget validate` passes.
 
 ## Channels that need no new registration
 
-### 1. Winget (best conversion)
+### 1. Winget (published)
 
-Winget is built into Windows 10/11. A package in `microsoft/winget-pkgs` means:
+Winget is built into Windows 10/11. The package is published in `microsoft/winget-pkgs`:
 
 ```powershell
 winget install WattPill.WattPill
 ```
 
-Submitting uses the existing GitHub account and no local resources:
+Submitting updates uses the existing GitHub account and no local resources:
 
 1. Fork `microsoft/winget-pkgs`.
-2. Copy `packaging/winget/WattPill/WattPill/2.0.0/` to
-   `manifests/w/WattPill/WattPill/2.0.0/`.
-3. Run `winget validate <folder>` (already passes locally).
+2. Copy `packaging/winget/WattPill/WattPill/<version>/` to
+   `manifests/w/WattPill/WattPill/<version>/` (with the new version in all three manifests and the
+   new installer SHA-256).
+3. Run `winget validate <folder>`.
 4. Open a PR with the manifest.
-
-The manifest is ready; say the word and it can be submitted.
 
 ### 2. Awesome lists (GitHub PR)
 
